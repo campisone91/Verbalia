@@ -5,7 +5,7 @@ Tutte le modifiche rilevanti a questo progetto sono documentate in questo file.
 Il formato è basato su [Keep a Changelog](https://keepachangelog.com/it/1.1.0/),
 e questo progetto aderisce al [Semantic Versioning](https://semver.org/lang/it/).
 
-## [Unreleased]
+## [1.2.0] - 2026-12-10
 
 ### Added
 - **Modalità "Solo trascrizione" (senza sintesi e verbale LLM)**:

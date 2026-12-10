@@ -7,7 +7,7 @@ from typing import Final
 
 # 8.1 Metadati
 APP_NAME: str = "Verbalia"
-APP_VERSION: str = "1.1.0"
+APP_VERSION: str = "1.2.0"
 APP_USER_MODEL_ID: Final[str] = f"{APP_NAME}.MeetingAssistant.{APP_VERSION}"
 STATE_SCHEMA_VERSION: int = 1
 MIN_PYTHON_VERSION: tuple[int, int] = (3, 10)

@@ -29,7 +29,7 @@ def __getattr__(name: str) -> object:
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 APP_NAME: str = "Verbalia"
-APP_VERSION: str = "1.1.0"
+APP_VERSION: str = "1.2.0"
 STATE_SCHEMA_VERSION: int = 1
 MIN_PYTHON_VERSION: tuple[int, int] = (3, 10)
 
