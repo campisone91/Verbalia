@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import json
+import sys
 import wave
 from pathlib import Path
 
@@ -324,3 +325,32 @@ def test_parse_component_list_and_run_plan() -> None:
     ]
     with pytest.raises(ValueError, match="non valido"):
         parse_component_list("componente_inesistente")
+
+
+def test_create_desktop_shortcut_with_app_user_model_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verifica creazione collegamento .lnk con System.AppUserModel.ID."""
+    from config import APP_USER_MODEL_ID
+    from tools.create_shortcut import create_desktop_shortcut
+
+    monkeypatch.setattr("tools.create_shortcut.get_desktop_dir", lambda: tmp_path)
+    shortcut_path = create_desktop_shortcut(shortcut_name="TestVerbalia.lnk")
+    assert shortcut_path.is_file()
+    assert shortcut_path.name == "TestVerbalia.lnk"
+
+    if sys.platform == "win32":
+        try:
+            from win32com.propsys import propsys
+
+            store = propsys.SHGetPropertyStoreFromParsingName(
+                str(shortcut_path),
+                None,
+                0,
+                propsys.IID_IPropertyStore,
+            )
+            key = propsys.PSGetPropertyKeyFromName("System.AppUserModel.ID")
+            prop = store.GetValue(key)
+            assert prop.GetValue() == APP_USER_MODEL_ID
+        except ImportError:
+            pass

@@ -303,4 +303,69 @@ def test_docx_builder_without_recap_email(
     assert PART2_HEADING in full_text
 
 
+def test_docx_builder_transcription_only_simplified_report(
+    tmp_path: Path,
+    fixed_now: datetime,
+    sample_metadata: MeetingMetadata,
+) -> None:
+    """Verifica il report DOCX semplificato in modalità solo trascrizione (senza summary né verbale)."""
+    from modules.docx_builder import PART3_HEADING, TRANSCRIPTION_ONLY_NOTE
+
+    transcript_path = tmp_path / "merged_transcript.txt"
+    transcript_path.write_text(
+        "# Trascrizione Unificata\n\n"
+        "[00:00:05] [IO]: Buongiorno a tutti, facciamo solo la trascrizione veloce.\n"
+        "[00:00:14] [INTERLOCUTORE 1]: Perfetto, procediamo senza summary.\n",
+        encoding="utf-8",
+    )
+
+    output_dir = tmp_path / "output"
+    builder = MeetingDocxBuilder()
+    docx_path = builder.build(
+        metadata=sample_metadata,
+        started_at=fixed_now,
+        ended_at=fixed_now + timedelta(minutes=15),
+        recap_email_path=None,
+        detailed_minutes_path=None,
+        output_dir=output_dir,
+        transcript_path=transcript_path,
+        user_display_name="Andrea",
+        transcription_only=True,
+    )
+
+    assert docx_path.exists()
+    assert docx_path.name.endswith("_Trascrizione.docx")
+    validate_docx_file(docx_path, require_recap_email=False, transcription_only=True)
+
+    doc = docx.Document(str(docx_path))
+    full_text = "\n".join(p.text for p in doc.paragraphs)
+    assert PART3_HEADING in full_text
+    assert TRANSCRIPTION_ONLY_NOTE in full_text
+    assert "Andrea: " in full_text
+    assert "facciamo solo la trascrizione veloce" in full_text
+    assert PART1_HEADING not in full_text
+    assert PART2_HEADING not in full_text
+
+    # Verifica che non ci sia la tabella Action Items e che la tabella metadati indichi la modalità
+    assert len(doc.tables) == 1
+    meta_cells_text = "\n".join(
+        cell.text.strip() for row in doc.tables[0].rows for cell in row.cells
+    )
+    assert "Solo trascrizione (senza summary e analisi di dettaglio)" in meta_cells_text
+
+    # Senza transcript_path in modalità transcription_only deve sollevare DocumentBuildError
+    with pytest.raises(DocumentBuildError, match="trascrizione"):
+        builder.build(
+            metadata=sample_metadata,
+            started_at=fixed_now,
+            ended_at=fixed_now + timedelta(minutes=5),
+            recap_email_path=None,
+            detailed_minutes_path=None,
+            output_dir=output_dir,
+            transcript_path=None,
+            transcription_only=True,
+        )
+
+
+
 

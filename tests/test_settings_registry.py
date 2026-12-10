@@ -40,12 +40,18 @@ def test_settings_roundtrip_validation_and_restart_fields(tmp_path: Path) -> Non
     assert defaults == default_settings()
     assert defaults.ollama.map_block_duration_sec == 600
     assert defaults.output.glossary == ""
+    assert defaults.output.transcription_only is False
 
     updated, problems = settings_from_dict(
         {
             "ollama": {"detail_level": "massimo", "num_ctx": "24576", "temperature": "0,3"},
             "whisper": {"model": "large-v3-turbo", "cpu_threads": 99},
-            "output": {"user_display_name": " Andrea ", "glossary": "ACR, RS256\nSnam", "generate_recap_email": False},
+            "output": {
+                "user_display_name": " Andrea ",
+                "glossary": "ACR, RS256\nSnam",
+                "generate_recap_email": False,
+                "transcription_only": True,
+            },
             "detection": {"use_mic_signal": "false"},
         },
         defaults,
@@ -58,6 +64,7 @@ def test_settings_roundtrip_validation_and_restart_fields(tmp_path: Path) -> Non
     assert updated.output.user_display_name == "Andrea"
     assert updated.output.glossary == "ACR, RS256\nSnam"
     assert updated.output.generate_recap_email is False
+    assert updated.output.transcription_only is True
     assert updated.detection.use_mic_signal is False
     assert len(problems) == 1 and "Thread CPU Whisper" in problems[0]
 
@@ -102,13 +109,13 @@ def test_all_settings_fields_have_help_text_and_dashboard_renders_them(tmp_path:
             assert help_text, f"Campo {group_field.name}.{item.name} privo di help_text"
             assert len(help_text) >= 20, f"help_text troppo breve per {group_field.name}.{item.name}"
 
-    assert total_fields == 34
+    assert total_fields == 35
 
     registry = JobRegistry(tmp_path / "test.db")
     app = DashboardApp(None, registry, initial_tab="impostazioni")
     try:
         rendered_help = app.rendered_help_texts()
-        assert len(rendered_help) == 34
+        assert len(rendered_help) == 35
         app._setting_vars.clear()
     finally:
         app.close()

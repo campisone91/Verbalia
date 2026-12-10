@@ -736,51 +736,56 @@ class StateManager:
                 self.save(context)
                 return context
 
-            # Verifica blocchi MAP in ordine sequenziale
-            valid_mapped: list[int] = []
-            for block_idx in declared_mapped:
-                if self._is_valid_map_artifact(block_idx):
-                    valid_mapped.append(block_idx)
-                else:
-                    break
-            context.mapped_blocks = valid_mapped
-
-            maps_complete = bool(valid_mapped) and (valid_mapped == declared_mapped)
-            if not maps_complete:
+            if context.transcription_only:
+                context.mapped_blocks = []
                 context.detailed_reduce_completed = False
                 context.email_reduce_completed = False
-                context.final_docx_path = None
-                context.final_docx_verified = False
-                context.stage = Stage.SUMMARIZING_MAP
-                self.save(context)
-                return context
+            else:
+                # Verifica blocchi MAP in ordine sequenziale
+                valid_mapped: list[int] = []
+                for block_idx in declared_mapped:
+                    if self._is_valid_map_artifact(block_idx):
+                        valid_mapped.append(block_idx)
+                    else:
+                        break
+                context.mapped_blocks = valid_mapped
 
-            # Verifica REDUCE dettagliato
-            if context.detailed_reduce_completed and not self._is_valid_markdown_file(
-                "reduce/detailed_minutes.md"
-            ):
-                context.detailed_reduce_completed = False
+                maps_complete = bool(valid_mapped) and (valid_mapped == declared_mapped)
+                if not maps_complete:
+                    context.detailed_reduce_completed = False
+                    context.email_reduce_completed = False
+                    context.final_docx_path = None
+                    context.final_docx_verified = False
+                    context.stage = Stage.SUMMARIZING_MAP
+                    self.save(context)
+                    return context
 
-            if not context.detailed_reduce_completed:
-                context.email_reduce_completed = False
-                context.final_docx_path = None
-                context.final_docx_verified = False
-                context.stage = Stage.SUMMARIZING_REDUCE
-                self.save(context)
-                return context
+                # Verifica REDUCE dettagliato
+                if context.detailed_reduce_completed and not self._is_valid_markdown_file(
+                    "reduce/detailed_minutes.md"
+                ):
+                    context.detailed_reduce_completed = False
 
-            # Verifica REDUCE email
-            if context.email_reduce_completed and not self._is_valid_markdown_file(
-                "reduce/recap_email.md"
-            ):
-                context.email_reduce_completed = False
+                if not context.detailed_reduce_completed:
+                    context.email_reduce_completed = False
+                    context.final_docx_path = None
+                    context.final_docx_verified = False
+                    context.stage = Stage.SUMMARIZING_REDUCE
+                    self.save(context)
+                    return context
 
-            if not context.email_reduce_completed:
-                context.final_docx_path = None
-                context.final_docx_verified = False
-                context.stage = Stage.SUMMARIZING_REDUCE
-                self.save(context)
-                return context
+                # Verifica REDUCE email
+                if context.email_reduce_completed and not self._is_valid_markdown_file(
+                    "reduce/recap_email.md"
+                ):
+                    context.email_reduce_completed = False
+
+                if not context.email_reduce_completed:
+                    context.final_docx_path = None
+                    context.final_docx_verified = False
+                    context.stage = Stage.SUMMARIZING_REDUCE
+                    self.save(context)
+                    return context
 
             # Verifica DOCX finale
             docx_valid = False

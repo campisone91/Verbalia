@@ -12,6 +12,7 @@ from pathlib import Path  # noqa: E402
 
 from config import (  # noqa: E402
     APP_NAME,
+    APP_USER_MODEL_ID,
     APP_VERSION,
     EXIT_APP_ERROR,
     EXIT_BOOTSTRAP_FAILED,
@@ -43,7 +44,7 @@ if sys.platform == "win32":
     try:
         import ctypes
 
-        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(f"{APP_NAME}.MeetingScribe.{APP_VERSION}")
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_USER_MODEL_ID)
     except Exception:
         pass
 

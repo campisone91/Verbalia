@@ -5,6 +5,14 @@ Tutte le modifiche rilevanti a questo progetto sono documentate in questo file.
 Il formato è basato su [Keep a Changelog](https://keepachangelog.com/it/1.1.0/),
 e questo progetto aderisce al [Semantic Versioning](https://semver.org/lang/it/).
 
+## [Unreleased]
+
+### Added
+- **Modalità "Solo trascrizione" (senza sintesi e verbale LLM)**:
+  - Nuova impostazione in `Impostazioni -> Output` (`transcription_only`) per saltare integralmente le fasi MAP e REDUCE di Ollama, velocizzando l'elaborazione post-registrazione e di file audio importati.
+  - Report Word finale semplificato (`*_Trascrizione.docx`) contenente i soli metadati essenziali e la trascrizione integrale ad alta leggibilità, senza bozza mail, verbale o tabella Action Items.
+  - Segnalazione dedicata in **Monitoraggio** (Cruscotto, pipeline con fasi `MAP (escluso)` / `REDUCE (escluso)`, banner informativo di sessione, stato sistema, Storico e System Tray) per indicare esplicitamente che la traccia è in modalità solo trascrizione senza summary né analisi di dettaglio.
+
 ## [1.1.0] - 2026-10-29
 
 ### Added

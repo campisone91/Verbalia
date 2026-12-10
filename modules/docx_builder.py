@@ -25,6 +25,7 @@ from config import (
     DOCX_MIN_SIZE_BYTES,
     DOCX_TITLE_MAX_LENGTH,
     DOCX_TRANSCRIPT_FONT_SIZE_PT,
+    DOCX_TRANSCRIPTION_ONLY_FONT_SIZE_PT,
     OTHERS_DISPLAY_NAME,
     OUTPUT_ORGANIZE_BY_DAY,
 )
@@ -63,6 +64,10 @@ NO_ACTION_ITEMS_TEXT: Final[str] = "Non sono emersi Action Items espliciti."
 PART1_HEADING: Final[str] = "BOZZA MAIL DI RECAP"
 PART2_HEADING: Final[str] = "VERBALE DETTAGLIATO DELLA RIUNIONE"
 PART3_HEADING: Final[str] = "TRASCRIZIONE INTEGRALE"
+TRANSCRIPTION_ONLY_NOTE: Final[str] = (
+    "Report semplificato in modalità Solo trascrizione: contiene la sola trascrizione "
+    "integrale dell'audio, senza summary né analisi di dettaglio LLM."
+)
 DAY_FOLDER_RE: Final[re.Pattern[str]] = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _DOCX_DATE_PREFIX_RE: Final[re.Pattern[str]] = re.compile(r"^(?P<day>\d{4}-\d{2}-\d{2})_\d{2}-\d{2}_.+\.docx$")
 
@@ -121,6 +126,7 @@ def resolve_unique_docx_path(
     title: str,
     *,
     organize_by_day: bool | None = None,
+    suffix: str = "Recap",
 ) -> Path:
     """Risolve un percorso univoco per il file DOCX senza sovrascrivere file esistenti.
 
@@ -133,7 +139,8 @@ def resolve_unique_docx_path(
 
     safe_title = sanitize_windows_filename_title(title)
     timestamp_str = started_at.strftime("%Y-%m-%d_%H-%M")
-    base_stem = f"{timestamp_str}_{safe_title}_Recap"
+    clean_suffix = sanitize_windows_filename_title(suffix) if suffix else "Recap"
+    base_stem = f"{timestamp_str}_{safe_title}_{clean_suffix}"
 
     candidate = target_dir / f"{base_stem}.docx"
     if not candidate.exists():
@@ -209,6 +216,7 @@ def validate_docx_file(
     min_size_bytes: int = DOCX_MIN_SIZE_BYTES,
     *,
     require_recap_email: bool = True,
+    transcription_only: bool = False,
 ) -> None:
     """Valida l'integrità strutturale e di contenuto del file DOCX generato."""
     if not docx_path.exists() or not docx_path.is_file():
@@ -228,7 +236,8 @@ def validate_docx_file(
         ) from exc
 
     paragraphs = [p.text.strip() for p in doc.paragraphs if p.text and p.text.strip()]
-    if len(paragraphs) < 4:
+    min_paragraphs = 3 if transcription_only else 4
+    if len(paragraphs) < min_paragraphs:
         raise DocumentValidationError("Il documento DOCX ha un contenuto testuale insufficiente.")
 
     has_title = any(
@@ -240,13 +249,23 @@ def validate_docx_file(
 
     part1_idx: int | None = None
     part2_idx: int | None = None
+    part3_idx: int | None = None
     for idx, text in enumerate(paragraphs):
         if PART1_HEADING in text and part1_idx is None:
             part1_idx = idx
         if PART2_HEADING in text and part2_idx is None:
             part2_idx = idx
+        if PART3_HEADING in text and part3_idx is None:
+            part3_idx = idx
 
-    if require_recap_email:
+    if transcription_only:
+        if part3_idx is None:
+            raise DocumentValidationError(f"Sezione obbligatoria mancante: '{PART3_HEADING}'.")
+        if part1_idx is not None or part2_idx is not None:
+            raise DocumentValidationError(
+                "Il report in modalità solo trascrizione non deve contenere sezioni di summary o verbale."
+            )
+    elif require_recap_email:
         if part1_idx is None:
             raise DocumentValidationError(f"Sezione obbligatoria mancante: '{PART1_HEADING}'.")
         if part2_idx is None:
@@ -283,7 +302,7 @@ def validate_docx_file(
                         "Rilevato Markdown grezzo o placeholder in una cella di tabella."
                     )
 
-    if not action_table_found:
+    if not transcription_only and not action_table_found:
         raise DocumentValidationError(
             "Tabella Action Items con intestazioni standard non trovata nel DOCX."
         )
@@ -396,40 +415,54 @@ class MeetingDocxBuilder:
         started_at: datetime,
         ended_at: datetime,
         recap_email_path: Path | None,
-        detailed_minutes_path: Path,
+        detailed_minutes_path: Path | None,
         output_dir: Path,
         *,
         transcript_path: Path | None = None,
         user_display_name: str = "",
         organize_by_day: bool | None = None,
+        transcription_only: bool = False,
     ) -> Path:
         """Costruisce, valida e promuove atomicamente il file DOCX finale.
 
-        Se transcript_path è indicato e il file esiste, il documento include in coda la
-        parte 3 con la trascrizione integrale. Se recap_email_path è None, omette la Parte 1.
+        Se transcription_only è True, genera un report semplificato con i soli metadati
+        essenziali e la trascrizione integrale, omettendo bozza email, verbale e Action Items.
+        Altrimenti, se transcript_path è indicato e il file esiste, include in coda la
+        parte 3 con la trascrizione integrale; se recap_email_path è None, omette la Parte 1.
         """
-        has_recap = recap_email_path is not None and recap_email_path.exists()
+        has_recap = False
         recap_text = ""
-        if recap_email_path is not None:
-            if not recap_email_path.exists():
-                raise DocumentBuildError(f"File recap email mancante: {recap_email_path}")
+        minutes_text = ""
+
+        if transcription_only:
+            if transcript_path is None or not transcript_path.is_file():
+                raise DocumentBuildError(
+                    f"File trascrizione obbligatorio mancante in modalità solo trascrizione: {transcript_path}"
+                )
+        else:
+            has_recap = recap_email_path is not None and recap_email_path.exists()
+            if recap_email_path is not None:
+                if not recap_email_path.exists():
+                    raise DocumentBuildError(f"File recap email mancante: {recap_email_path}")
+                try:
+                    recap_text = recap_email_path.read_text(encoding="utf-8").strip()
+                except OSError as exc:
+                    raise DocumentBuildError(f"Errore lettura file REDUCE: {exc}") from exc
+                if not recap_text:
+                    raise DocumentBuildError("Il contenuto della bozza mail di recap è vuoto.")
+
+            if detailed_minutes_path is None or not detailed_minutes_path.exists():
+                raise DocumentBuildError(
+                    f"File verbale dettagliato mancante: {detailed_minutes_path}"
+                )
+
             try:
-                recap_text = recap_email_path.read_text(encoding="utf-8").strip()
+                minutes_text = detailed_minutes_path.read_text(encoding="utf-8").strip()
             except OSError as exc:
                 raise DocumentBuildError(f"Errore lettura file REDUCE: {exc}") from exc
-            if not recap_text:
-                raise DocumentBuildError("Il contenuto della bozza mail di recap è vuoto.")
 
-        if not detailed_minutes_path.exists():
-            raise DocumentBuildError(f"File verbale dettagliato mancante: {detailed_minutes_path}")
-
-        try:
-            minutes_text = detailed_minutes_path.read_text(encoding="utf-8").strip()
-        except OSError as exc:
-            raise DocumentBuildError(f"Errore lettura file REDUCE: {exc}") from exc
-
-        if not minutes_text:
-            raise DocumentBuildError("Il contenuto del verbale dettagliato è vuoto.")
+            if not minutes_text:
+                raise DocumentBuildError("Il contenuto del verbale dettagliato è vuoto.")
 
         transcript_lines: list[str] = []
         if transcript_path is not None and transcript_path.is_file():
@@ -444,32 +477,60 @@ class MeetingDocxBuilder:
             started_at=started_at,
             title=metadata.title,
             organize_by_day=organize_by_day,
+            suffix="Trascrizione" if transcription_only else "Recap",
         )
         temp_path = final_path.with_suffix(".tmp.docx")
 
         try:
             doc = docx.Document()
-            self._configure_styles_and_layout(doc, metadata)
-            self._build_header_and_metadata_box(doc, metadata, started_at, ended_at)
+            self._configure_styles_and_layout(doc, metadata, transcription_only=transcription_only)
+            self._build_header_and_metadata_box(
+                doc,
+                metadata,
+                started_at,
+                ended_at,
+                transcription_only=transcription_only,
+            )
 
-            if has_recap:
-                part1_h1 = doc.add_heading(PART1_HEADING, level=1)
-                part1_h1.paragraph_format.space_before = Pt(14)
-                part1_h1.paragraph_format.space_after = Pt(6)
-                self._render_markdown_block(doc, recap_text, is_detailed_minutes=False)
-                doc.add_page_break()
+            if transcription_only:
+                note_para = doc.add_paragraph()
+                note_para.paragraph_format.space_before = Pt(6)
+                note_para.paragraph_format.space_after = Pt(4)
+                note_run = note_para.add_run(TRANSCRIPTION_ONLY_NOTE)
+                note_run.italic = True
+                note_run.font.size = Pt(9.5)
+                note_run.font.color.rgb = RGBColor(0x4A, 0x55, 0x68)
 
-            part2_h1 = doc.add_heading(PART2_HEADING, level=1)
-            part2_h1.paragraph_format.space_before = Pt(10)
-            part2_h1.paragraph_format.space_after = Pt(6)
-            self._render_markdown_block(doc, minutes_text, is_detailed_minutes=True)
-
-            if transcript_lines:
-                doc.add_page_break()
                 part3_h1 = doc.add_heading(PART3_HEADING, level=1)
                 part3_h1.paragraph_format.space_before = Pt(10)
                 part3_h1.paragraph_format.space_after = Pt(6)
-                self._render_transcript(doc, transcript_lines, user_display_name)
+                self._render_transcript(
+                    doc,
+                    transcript_lines,
+                    user_display_name,
+                    font_size_pt=DOCX_TRANSCRIPTION_ONLY_FONT_SIZE_PT,
+                    line_spacing=1.15,
+                    space_after_pt=3.0,
+                )
+            else:
+                if has_recap:
+                    part1_h1 = doc.add_heading(PART1_HEADING, level=1)
+                    part1_h1.paragraph_format.space_before = Pt(14)
+                    part1_h1.paragraph_format.space_after = Pt(6)
+                    self._render_markdown_block(doc, recap_text, is_detailed_minutes=False)
+                    doc.add_page_break()
+
+                part2_h1 = doc.add_heading(PART2_HEADING, level=1)
+                part2_h1.paragraph_format.space_before = Pt(10)
+                part2_h1.paragraph_format.space_after = Pt(6)
+                self._render_markdown_block(doc, minutes_text, is_detailed_minutes=True)
+
+                if transcript_lines:
+                    doc.add_page_break()
+                    part3_h1 = doc.add_heading(PART3_HEADING, level=1)
+                    part3_h1.paragraph_format.space_before = Pt(10)
+                    part3_h1.paragraph_format.space_after = Pt(6)
+                    self._render_transcript(doc, transcript_lines, user_display_name)
 
             doc.save(str(temp_path))
         except DocumentBuildError:
@@ -487,7 +548,11 @@ class MeetingDocxBuilder:
             raise DocumentBuildError(f"Errore durante la generazione del DOCX: {exc}") from exc
 
         try:
-            validate_docx_file(temp_path, require_recap_email=has_recap)
+            validate_docx_file(
+                temp_path,
+                require_recap_email=has_recap,
+                transcription_only=transcription_only,
+            )
             replace_with_retry(temp_path, final_path)
         except DocumentValidationError:
             raise
@@ -503,15 +568,24 @@ class MeetingDocxBuilder:
         self,
         doc: DocxDocument,
         metadata: MeetingMetadata,
+        *,
+        transcription_only: bool = False,
     ) -> None:
         """Configura margini, stili tipografici, core properties e piè di pagina."""
         doc.core_properties.title = metadata.title or "Riunione Teams"
         doc.core_properties.author = APP_NAME
-        doc.core_properties.subject = "Verbale e Recap Riunione Microsoft Teams"
-        doc.core_properties.comments = (
-            f"Generato localmente da {APP_NAME} v{APP_VERSION}. "
-            "Elaborazione 100% on-premise tramite faster-whisper e Ollama."
-        )
+        if transcription_only:
+            doc.core_properties.subject = "Trascrizione Audio (Senza Sintesi LLM)"
+            doc.core_properties.comments = (
+                f"Generato localmente da {APP_NAME} v{APP_VERSION}. "
+                "Modalità solo trascrizione 100% on-premise tramite faster-whisper."
+            )
+        else:
+            doc.core_properties.subject = "Verbale e Recap Riunione Microsoft Teams"
+            doc.core_properties.comments = (
+                f"Generato localmente da {APP_NAME} v{APP_VERSION}. "
+                "Elaborazione 100% on-premise tramite faster-whisper e Ollama."
+            )
 
         for section in doc.sections:
             section.top_margin = Cm(DOCX_MARGIN_CM)
@@ -569,6 +643,8 @@ class MeetingDocxBuilder:
         metadata: MeetingMetadata,
         started_at: datetime,
         ended_at: datetime,
+        *,
+        transcription_only: bool = False,
     ) -> None:
         """Crea il titolo del documento e la tabella riepilogativa dei metadati."""
         clean_title = RAW_PLACEHOLDER_RE.sub("", metadata.title or "Riunione Teams").replace(
@@ -590,17 +666,29 @@ class MeetingDocxBuilder:
             else "Non disponibile (rilevamento locale dual-track [IO]/[ALTRI])"
         )
 
-        meta_rows = [
-            ("Titolo Riunione", clean_title.strip() or "Riunione Teams"),
-            ("Data e Ora", f"{started_at.strftime('%Y-%m-%d %H:%M')} - {ended_at.strftime('%H:%M')}"),
-            ("Durata Effettiva", f"{duration_min} minuti ({duration_sec} secondi)"),
-            ("Organizzatore", metadata.organizer or "Non disponibile"),
-            ("Partecipanti (Calendario)", participants_str),
-            ("Fonte Metadati", metadata.source or "fallback"),
-        ]
-        agenda_text = _clean_agenda_for_docx(metadata.agenda)
-        if agenda_text:
-            meta_rows.append(("Agenda", agenda_text))
+        if transcription_only:
+            meta_rows = [
+                ("Titolo", clean_title.strip() or "Riunione Teams"),
+                ("Data e Ora", f"{started_at.strftime('%Y-%m-%d %H:%M')} - {ended_at.strftime('%H:%M')}"),
+                ("Durata Effettiva", f"{duration_min} minuti ({duration_sec} secondi)"),
+                ("Modalità Report", "Solo trascrizione (senza summary e analisi di dettaglio)"),
+            ]
+            if metadata.organizer and metadata.organizer != "Non disponibile":
+                meta_rows.append(("Organizzatore", metadata.organizer))
+            if participants_list:
+                meta_rows.append(("Partecipanti", ", ".join(participants_list)))
+        else:
+            meta_rows = [
+                ("Titolo Riunione", clean_title.strip() or "Riunione Teams"),
+                ("Data e Ora", f"{started_at.strftime('%Y-%m-%d %H:%M')} - {ended_at.strftime('%H:%M')}"),
+                ("Durata Effettiva", f"{duration_min} minuti ({duration_sec} secondi)"),
+                ("Organizzatore", metadata.organizer or "Non disponibile"),
+                ("Partecipanti (Calendario)", participants_str),
+                ("Fonte Metadati", metadata.source or "fallback"),
+            ]
+            agenda_text = _clean_agenda_for_docx(metadata.agenda)
+            if agenda_text:
+                meta_rows.append(("Agenda", agenda_text))
 
         table = doc.add_table(rows=len(meta_rows), cols=2)
         table.style = "Table Grid"
@@ -774,8 +862,12 @@ class MeetingDocxBuilder:
         doc: DocxDocument,
         transcript_lines: list[str],
         user_display_name: str,
+        *,
+        font_size_pt: float = DOCX_TRANSCRIPT_FONT_SIZE_PT,
+        line_spacing: float = 1.0,
+        space_after_pt: float = 1.0,
     ) -> None:
-        """Rende la trascrizione come [hh:mm:ss] Nome: testo, con font ridotto."""
+        """Rende la trascrizione come [hh:mm:ss] Nome: testo."""
         io_label = user_display_name.strip() or "Io"
         others_label = OTHERS_DISPLAY_NAME
         rendered = 0
@@ -795,16 +887,16 @@ class MeetingDocxBuilder:
             if not text:
                 continue
             para = doc.add_paragraph()
-            para.paragraph_format.space_after = Pt(1)
-            para.paragraph_format.line_spacing = 1.0
+            para.paragraph_format.space_after = Pt(space_after_pt)
+            para.paragraph_format.line_spacing = line_spacing
             stamp_run = para.add_run(f"{stamp} ")
-            stamp_run.font.size = Pt(DOCX_TRANSCRIPT_FONT_SIZE_PT)
+            stamp_run.font.size = Pt(font_size_pt)
             stamp_run.font.color.rgb = RGBColor(0x66, 0x66, 0x66)
             speaker_run = para.add_run(f"{speaker}: ")
             speaker_run.bold = True
-            speaker_run.font.size = Pt(DOCX_TRANSCRIPT_FONT_SIZE_PT)
+            speaker_run.font.size = Pt(font_size_pt)
             text_run = para.add_run(text)
-            text_run.font.size = Pt(DOCX_TRANSCRIPT_FONT_SIZE_PT)
+            text_run.font.size = Pt(font_size_pt)
             rendered += 1
         if rendered == 0:
             note = doc.add_paragraph()

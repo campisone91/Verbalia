@@ -867,6 +867,7 @@ def prepare_imported_audio_session(
             stage=Stage.TRANSCRIBING_FINAL,
             recorded_chunks=recorded_chunks,
             normalized_chunks=normalized_chunks,
+            transcription_only=bool(getattr(_cfg, "TRANSCRIPTION_ONLY_MODE", False)),
         )
         save_session_state(context)
         return context

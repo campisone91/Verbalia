@@ -71,6 +71,7 @@ _JOB_COLUMNS: tuple[str, ...] = (
     "whisper_model",
     "llm_model",
     "llm_on_gpu",
+    "transcription_only",
     "attempts",
     "next_retry_at",
     "created_at",
@@ -99,6 +100,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     whisper_model TEXT,
     llm_model TEXT,
     llm_on_gpu REAL,
+    transcription_only INTEGER NOT NULL DEFAULT 0,
     attempts INTEGER NOT NULL DEFAULT 0,
     next_retry_at TEXT,
     created_at TEXT NOT NULL,
@@ -184,6 +186,14 @@ class JobRegistry:
         with self._connect() as conn:
             conn.execute("PRAGMA journal_mode=WAL")
             conn.executescript(_SCHEMA_SQL)
+            existing_cols = {
+                str(row["name"])
+                for row in conn.execute("PRAGMA table_info(jobs)").fetchall()
+            }
+            if "transcription_only" not in existing_cols:
+                conn.execute(
+                    "ALTER TABLE jobs ADD COLUMN transcription_only INTEGER NOT NULL DEFAULT 0"
+                )
             conn.execute(
                 "INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', ?)",
                 (str(REGISTRY_SCHEMA_VERSION),),
@@ -210,7 +220,14 @@ class JobRegistry:
         if unknown:
             raise ValueError(f"Colonne job sconosciute: {sorted(unknown)}")
         now = _iso(now_tz())
-        values = {key: (_iso(val) if isinstance(val, datetime) else val) for key, val in fields.items()}
+        values: dict[str, object] = {}
+        for key, val in fields.items():
+            if isinstance(val, datetime):
+                values[key] = _iso(val)
+            elif key == "transcription_only" and val is not None:
+                values[key] = int(bool(val))
+            else:
+                values[key] = val
         values["updated_at"] = now
         with self._write_lock, self._connect() as conn:
             exists = conn.execute("SELECT 1 FROM jobs WHERE session_id=?", (session_id,)).fetchone()
@@ -319,9 +336,10 @@ class JobRegistry:
             row = conn.execute(
                 "SELECT COUNT(*) AS cnt, COALESCE(MAX(updated_at), '') AS max_upd,"
                 " COALESCE(GROUP_CONCAT("
-                "   session_id || ':' || status || ':' || COALESCE(stage, '') || ':' || COALESCE(title, '') || ':' || COALESCE(docx_path, ''), '|'"
+                "   session_id || ':' || status || ':' || COALESCE(stage, '') || ':' || COALESCE(title, '')"
+                "   || ':' || COALESCE(docx_path, '') || ':' || COALESCE(transcription_only, 0), '|'"
                 " ), '') AS summary"
-                " FROM (SELECT session_id, status, stage, title, docx_path, updated_at FROM jobs ORDER BY session_id LIMIT 200)"
+                " FROM (SELECT session_id, status, stage, title, docx_path, transcription_only, updated_at FROM jobs ORDER BY session_id LIMIT 200)"
             ).fetchone()
             if row is None:
                 return (0, "", "")
@@ -561,7 +579,9 @@ _LOG_LINE_RE = re.compile(
 _SESSION_INIT_RE = re.compile(r"Sessione inizializzata: session_id=(?P<sid>\S+) mode=(?P<mode>\w+)")
 _DOCX_DONE_RE = re.compile(r"Documento Word generato e verificato: (?P<name>.+\.docx)$")
 _ERROR_RE = re.compile(r"Errore registrato nello stage (?P<stage>\w+) \((?P<type>\w+)\): (?P<msg>.*)$")
-_TITLE_FROM_DOCX_RE = re.compile(r"^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}_(?P<title>.+?)_Recap(?:_\d+)?\.docx$")
+_TITLE_FROM_DOCX_RE = re.compile(
+    r"^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}_(?P<title>.+?)_(?P<kind>Recap|Trascrizione)(?:_\d+)?\.docx$"
+)
 # Identificativo della fixture dei test: non è una riunione reale
 _TEST_FIXTURE_SESSION = "20261023_140000_a1b2c3d4"
 
@@ -618,6 +638,9 @@ def parse_sessions_from_log(log_path: Path) -> dict[str, dict[str, object]]:
                 )
                 if title_match is not None:
                     info["title"] = title_match.group("title")
+                    if title_match.group("kind") == "Trascrizione":
+                        info["transcription_only"] = 1
+                        info["llm_model"] = "Solo trascrizione"
                 continue
             err = _ERROR_RE.search(msg)
             if err is not None and info.get("status") != JOB_COMPLETED:

@@ -533,74 +533,98 @@ class SessionProcessor:
 
             context = sm.mutate(_set_end)
 
-        self._check_shutdown()
-        summarizer = self._summarizer_provider(runtime)
-        self._current_summarizer = summarizer
-        if hasattr(summarizer, "reset_cancel"):
-            summarizer.reset_cancel()
-        reporter.set_stage(Stage.SUMMARIZING_MAP, "Analisi MAP blocchi conversazione")
-        map_paths = summarizer.run_map_phase(
-            transcript_path=merged_transcript_path,
-            metadata=context.metadata,
-            session_dir=session_dir,
-        )
-        self._after_first_inference(runtime)
-
-        self._check_shutdown()
         output_settings = runtime.settings.output
-        generate_email = bool(getattr(output_settings, "generate_recap_email", True))
-        total_reduce = 2 if generate_email else 1
-        reporter.set_stage(
-            Stage.SUMMARIZING_REDUCE,
-            "Generazione verbale dettagliato e bozza mail"
-            if generate_email
-            else "Generazione verbale dettagliato",
-            current=1,
-            total=total_reduce,
+        transcription_only = bool(
+            context.transcription_only or getattr(output_settings, "transcription_only", False)
         )
-        context = sm.load()
-        detailed_minutes_path = session_dir / "reduce" / "detailed_minutes.md"
-        if not (context.detailed_reduce_completed and detailed_minutes_path.is_file()):
-            detailed_minutes_path = _call_with_supported_kwargs(
-                summarizer.run_reduce_detailed,
-                map_paths=map_paths,
+        if transcription_only and not context.transcription_only:
+            def _set_tx_only(c: SessionContext) -> None:
+                c.transcription_only = True
+
+            context = sm.mutate(_set_tx_only)
+
+        if transcription_only:
+            self._publish_job(
+                runtime,
+                transcription_only=1,
+                llm_model="Solo trascrizione",
+                detail="Solo trascrizione (senza summary e analisi di dettaglio)",
+            )
+            detailed_minutes_path: Path | None = None
+            recap_email_path: Path | None = None
+        else:
+            self._check_shutdown()
+            summarizer = self._summarizer_provider(runtime)
+            self._current_summarizer = summarizer
+            if hasattr(summarizer, "reset_cancel"):
+                summarizer.reset_cancel()
+            reporter.set_stage(Stage.SUMMARIZING_MAP, "Analisi MAP blocchi conversazione")
+            map_paths = summarizer.run_map_phase(
+                transcript_path=merged_transcript_path,
                 metadata=context.metadata,
                 session_dir=session_dir,
-                started_at=context.started_at,
-                ended_at=context.ended_at,
             )
+            self._after_first_inference(runtime)
 
-        recap_email_path: Path | None = None
-        if generate_email:
             self._check_shutdown()
+            generate_email = bool(getattr(output_settings, "generate_recap_email", True))
+            total_reduce = 2 if generate_email else 1
             reporter.set_stage(
                 Stage.SUMMARIZING_REDUCE,
-                "Generazione bozza email di recap",
-                current=2,
+                "Generazione verbale dettagliato e bozza mail"
+                if generate_email
+                else "Generazione verbale dettagliato",
+                current=1,
                 total=total_reduce,
             )
-            recap_email_path = session_dir / "reduce" / "recap_email.md"
-            if not (context.email_reduce_completed and recap_email_path.is_file()):
-                recap_email_path = summarizer.run_reduce_email(
-                    detailed_minutes_path=detailed_minutes_path,
+            context = sm.load()
+            detailed_minutes_path = session_dir / "reduce" / "detailed_minutes.md"
+            if not (context.detailed_reduce_completed and detailed_minutes_path.is_file()):
+                detailed_minutes_path = _call_with_supported_kwargs(
+                    summarizer.run_reduce_detailed,
+                    map_paths=map_paths,
                     metadata=context.metadata,
                     session_dir=session_dir,
+                    started_at=context.started_at,
+                    ended_at=context.ended_at,
                 )
-        else:
-            email_md_path = session_dir / "reduce" / "recap_email.md"
-            email_md_path.parent.mkdir(parents=True, exist_ok=True)
-            email_md_path.write_text(
-                "Generazione bozza email disattivata nelle impostazioni.\n",
-                encoding="utf-8",
-            )
-            sm.mark_email_reduce_completed(True)
 
-        more_pending = self._more_jobs_pending() if self._more_jobs_pending is not None else False
-        if OLLAMA_UNLOAD_AFTER_PIPELINE and not more_pending:
-            summarizer.unload_model()
+            recap_email_path = None
+            if generate_email:
+                self._check_shutdown()
+                reporter.set_stage(
+                    Stage.SUMMARIZING_REDUCE,
+                    "Generazione bozza email di recap",
+                    current=2,
+                    total=total_reduce,
+                )
+                recap_email_path = session_dir / "reduce" / "recap_email.md"
+                if not (context.email_reduce_completed and recap_email_path.is_file()):
+                    recap_email_path = summarizer.run_reduce_email(
+                        detailed_minutes_path=detailed_minutes_path,
+                        metadata=context.metadata,
+                        session_dir=session_dir,
+                    )
+            else:
+                email_md_path = session_dir / "reduce" / "recap_email.md"
+                email_md_path.parent.mkdir(parents=True, exist_ok=True)
+                email_md_path.write_text(
+                    "Generazione bozza email disattivata nelle impostazioni.\n",
+                    encoding="utf-8",
+                )
+                sm.mark_email_reduce_completed(True)
+
+            more_pending = self._more_jobs_pending() if self._more_jobs_pending is not None else False
+            if OLLAMA_UNLOAD_AFTER_PIPELINE and not more_pending:
+                summarizer.unload_model()
 
         self._check_shutdown()
-        reporter.set_stage(Stage.BUILDING_DOCX, "Costruzione documento Word")
+        reporter.set_stage(
+            Stage.BUILDING_DOCX,
+            "Costruzione report Word semplificato (solo trascrizione)"
+            if transcription_only
+            else "Costruzione documento Word",
+        )
         context = sm.load()
         ended_at = context.ended_at or now_tz()
         final_docx_path = context.final_docx_path
@@ -613,15 +637,25 @@ class SessionProcessor:
                 recap_email_path=recap_email_path,
                 detailed_minutes_path=detailed_minutes_path,
                 output_dir=self._output_dir_provider(runtime),
-                transcript_path=merged_transcript_path if output_settings.include_transcript else None,
+                transcript_path=(
+                    merged_transcript_path
+                    if (transcription_only or output_settings.include_transcript)
+                    else None
+                ),
                 user_display_name=output_settings.user_display_name,
                 organize_by_day=output_settings.organize_by_day,
+                transcription_only=transcription_only,
             )
 
         reporter.set_stage(Stage.VERIFYING_DOCX, f"Verifica integrità {final_docx_path.name}")
         validate_docx_file(
             final_docx_path,
-            require_recap_email=(recap_email_path is not None and recap_email_path.is_file()),
+            require_recap_email=(
+                not transcription_only
+                and recap_email_path is not None
+                and recap_email_path.is_file()
+            ),
+            transcription_only=transcription_only,
         )
 
         def _mark_verified(c: SessionContext) -> None:
@@ -635,18 +669,30 @@ class SessionProcessor:
         sm.cleanup_session_files(final_docx_path)
 
         self._bus.publish(StageEvent(kind=EVENT_LAST_OUTPUT, fields={"path": str(final_docx_path)}))
+        done_detail = (
+            f"Solo trascrizione completata (senza summary): {final_docx_path.name}"
+            if transcription_only
+            else f"Verbale creato: {final_docx_path.name}"
+        )
         self._publish_job(
             runtime,
             status="completed",
             stage=Stage.COMPLETED.value,
-            detail=f"Verbale creato: {final_docx_path.name}",
+            detail=done_detail,
+            transcription_only=int(transcription_only),
             progress_current=1,
             progress_total=1,
             tokens_generated=None,
             processing_ended_at=now_tz(),
             error=None,
         )
-        self._notify("Verbale Teams Pronto", f"File generato con successo: {final_docx_path.name}")
+        if transcription_only:
+            self._notify(
+                "Trascrizione Pronta",
+                f"Report solo trascrizione generato: {final_docx_path.name}",
+            )
+        else:
+            self._notify("Verbale Teams Pronto", f"File generato con successo: {final_docx_path.name}")
         return EXIT_SUCCESS
 
     def _check_shutdown(self) -> None:

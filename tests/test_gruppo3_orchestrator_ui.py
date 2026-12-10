@@ -279,3 +279,72 @@ def test_dashboard_auto_refreshes_history_and_keeps_today_completed_in_cruscotto
         app.close()
 
 
+def test_dashboard_monitoring_signals_transcription_only_track(tmp_path: Path):
+    """Verifica che in Monitoraggio una traccia solo trascrizione mostri badge, fasi MAP/REDUCE escluse e avviso."""
+    from modules.contracts import now_tz
+    from modules.dashboard_ui import (
+        DashboardApp,
+        compute_job_progress_percent,
+        is_transcription_only_job,
+        pipeline_marks,
+    )
+
+    registry = JobRegistry(tmp_path / "dash_tx_only.db")
+    now = now_tz()
+    sid = "20261210_120000_txonly01"
+    registry.upsert_job(
+        sid,
+        title="Intervista Audio Rapida",
+        mode="imported",
+        status="processing",
+        stage=Stage.TRANSCRIBING_FINAL.value,
+        detail="Solo trascrizione (senza summary e analisi di dettaglio)",
+        progress_current=1,
+        progress_total=2,
+        call_started_at=now,
+        whisper_model="medium",
+        llm_model="Solo trascrizione",
+        transcription_only=1,
+    )
+    registry.set_status(
+        {
+            "heartbeat": now.isoformat(),
+            "transcription_only": True,
+            "whisper_model": "medium",
+            "llm_model": "llama3.1:8b",
+            "queue_length": 1,
+        }
+    )
+
+    job_row = registry.get_job(sid)
+    assert job_row is not None
+    assert is_transcription_only_job(job_row) is True
+    assert compute_job_progress_percent(job_row) == 45  # 5 + 80 * 0.5
+    marks = pipeline_marks(Stage.BUILDING_DOCX.value, "processing", transcription_only=True)
+    assert marks[3] == "⊘"
+    assert marks[4] == "⊘"
+
+    app = DashboardApp(None, registry, initial_tab="cruscotto")
+    try:
+        app.active_tree.selection_set(sid)
+        app._on_active_select()
+
+        row_vals = app.active_tree.item(sid, "values")
+        assert "[Solo trascrizione]" in row_vals[0]
+        assert "Solo trascrizione (no summary)" in row_vals[3]
+
+        assert "MAP (escluso)" in app.step_vars[3].get()
+        assert "REDUCE (escluso)" in app.step_vars[4].get()
+        assert app._lbl_mode_notice.isHidden() is False
+        notice_text = str(app.var_mode_notice.get())
+        assert "SOLO TRASCRIZIONE" in notice_text
+        assert "senza summary e senza analisi di dettaglio" in notice_text
+
+        assert "Solo trascrizione" in str(app.var_gpu.get())
+        assert "LLM disattivato" in str(app.var_models.get())
+        app._setting_vars.clear()
+    finally:
+        app.close()
+
+
+

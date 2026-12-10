@@ -78,6 +78,7 @@ def _isolated_app_data(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Storico SQLite e settings.json dei test in tmp_path, mai nei file dell'utente."""
     monkeypatch.setenv("TEAMS_SCRIBE_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("TEAMS_SCRIBE_SETTINGS_PATH", str(tmp_path / "settings.json"))
+    monkeypatch.setattr("config.TRANSCRIPTION_ONLY_MODE", False, raising=False)
 
 
 @pytest.fixture(autouse=True)

@@ -17,6 +17,7 @@ from PySide6.QtCore import Qt, QTimer, Signal
 from config import (
     APP_ICON_PATH,
     APP_NAME,
+    APP_USER_MODEL_ID,
     APP_VERSION,
     EXIT_MISSING_DEPENDENCY,
     EXIT_SUCCESS,
@@ -129,10 +130,27 @@ def _elapsed(start: object, end: object = None) -> float | None:
     return max(0.0, (end_dt - start_dt).total_seconds())
 
 
+def is_transcription_only_job(job: Mapping[str, object] | None) -> bool:
+    """Restituisce True se il job è configurato o completato in modalità solo trascrizione (senza LLM)."""
+    if not job:
+        return False
+    raw_flag = job.get("transcription_only")
+    if isinstance(raw_flag, (bool, int)) and bool(raw_flag):
+        return True
+    llm_model = str(job.get("llm_model") or "").strip().lower()
+    if llm_model.startswith("solo trascrizione"):
+        return True
+    docx_path = str(job.get("docx_path") or "").strip()
+    if docx_path.endswith("_Trascrizione.docx"):
+        return True
+    return False
+
+
 def compute_job_progress_percent(job: Mapping[str, object]) -> int | None:
     """Calcola la percentuale di avanzamento (0..100) dell'elaborazione della transazione."""
     status = str(job.get("status") or "").strip().lower()
     stage = str(job.get("stage") or "").strip().lower()
+    tx_only = is_transcription_only_job(job)
     if status == "completed" or stage == Stage.COMPLETED.value:
         return 100
     if status in ("recording", "paused") or stage in (
@@ -163,11 +181,11 @@ def compute_job_progress_percent(job: Mapping[str, object]) -> int | None:
         if has_steps:
             assert isinstance(current, int) and isinstance(total, int)
             frac = min(1.0, max(0.0, current / total))
-            return int(round(5 + 40 * frac))
-        return 10
+            return int(round(5 + (80 if tx_only else 40) * frac))
+        return 15 if tx_only else 10
 
     if stage == Stage.RELEASING_WHISPER.value:
-        return 45
+        return 88 if tx_only else 45
 
     if stage == Stage.SUMMARIZING_MAP.value:
         if has_steps:
@@ -235,14 +253,21 @@ def describe_progress(job: Mapping[str, object]) -> str:
     return " · ".join(parts)
 
 
-def pipeline_marks(stage: str | None, status: str | None) -> list[str]:
-    """Simboli ✓/●/○ (✗ in errore) per i passi della pipeline dato lo stage corrente."""
+def pipeline_marks(
+    stage: str | None,
+    status: str | None,
+    *,
+    transcription_only: bool = False,
+) -> list[str]:
+    """Simboli ✓/●/○ (✗ in errore, ⊘ se fase esclusa) per i passi della pipeline dato lo stage corrente."""
     index = _STAGE_STEP_INDEX.get(stage or "", -1)
     if status == "completed":
         index = len(PIPELINE_STEPS)
     marks: list[str] = []
     for step in range(len(PIPELINE_STEPS)):
-        if step < index:
+        if transcription_only and PIPELINE_STEPS[step] in ("MAP", "REDUCE"):
+            marks.append("⊘")
+        elif step < index:
             marks.append("✓")
         elif step == index:
             marks.append("✗" if status in ("failed", "parked") else "●")
@@ -444,6 +469,14 @@ QSplitter::handle:vertical:hover {
 }
 QLabel[labelRole="warn"] {
     color: #B45309;
+    font-weight: 600;
+}
+QLabel[labelRole="info"] {
+    background-color: #EFF6FF;
+    color: #1E40AF;
+    border: 1px solid #BFDBFE;
+    border-radius: 4px;
+    padding: 3px 8px;
     font-weight: 600;
 }
 QLabel[labelRole="help"] {
@@ -671,6 +704,14 @@ QSplitter::handle:vertical:hover {
 }
 QLabel[labelRole="warn"] {
     color: #FBBF24;
+    font-weight: 600;
+}
+QLabel[labelRole="info"] {
+    background-color: #172554;
+    color: #93C5FD;
+    border: 1px solid #1D4ED8;
+    border-radius: 4px;
+    padding: 3px 8px;
     font-weight: 600;
 }
 QLabel[labelRole="help"] {
@@ -1111,6 +1152,52 @@ def _ensure_qt_app() -> QtWidgets.QApplication:
     return app
 
 
+def _apply_windows_taskbar_icon(hwnd: int, icon_path: Path) -> None:
+    """Imposta esplicitamente AppUserModelID e messaggi WM_SETICON nativi Win32 sull'HWND per la Taskbar."""
+    if sys.platform != "win32" or not hwnd:
+        return
+    try:
+        import pythoncom
+        from win32com.propsys import propsys
+
+        store = propsys.SHGetPropertyStoreForWindow(hwnd, propsys.IID_IPropertyStore)
+        key = propsys.PSGetPropertyKeyFromName("System.AppUserModel.ID")
+        val = propsys.PROPVARIANTType(APP_USER_MODEL_ID, pythoncom.VT_LPWSTR)
+        store.SetValue(key, val)
+        store.Commit()
+    except Exception:
+        pass
+
+    if not icon_path.exists():
+        return
+    try:
+        import ctypes
+
+        user32 = ctypes.windll.user32
+        h_icon_big = user32.LoadImageW(
+            None,
+            str(icon_path),
+            1,  # IMAGE_ICON
+            user32.GetSystemMetrics(11),  # SM_CXICON
+            user32.GetSystemMetrics(12),  # SM_CYICON
+            0x00000010,  # LR_LOADFROMFILE
+        )
+        h_icon_small = user32.LoadImageW(
+            None,
+            str(icon_path),
+            1,  # IMAGE_ICON
+            user32.GetSystemMetrics(49),  # SM_CXSMICON
+            user32.GetSystemMetrics(50),  # SM_CYSMICON
+            0x00000010,  # LR_LOADFROMFILE
+        )
+        if h_icon_big:
+            user32.SendMessageW(hwnd, 0x0080, 1, h_icon_big)  # WM_SETICON, ICON_BIG
+        if h_icon_small:
+            user32.SendMessageW(hwnd, 0x0080, 0, h_icon_small)  # WM_SETICON, ICON_SMALL
+    except Exception:
+        pass
+
+
 class DashboardApp(QtWidgets.QMainWindow):
     """Finestra del cruscotto in PySide6 (Windows 11 Fluent Light/Dark): legge SQLite ogni secondo,
     gestisce lo storico riunioni e configura settings.json."""
@@ -1164,6 +1251,7 @@ class DashboardApp(QtWidgets.QMainWindow):
             self.resize(1080, 640)
         if APP_ICON_PATH.exists():
             self.setWindowIcon(QtGui.QIcon(str(APP_ICON_PATH)))
+        _apply_windows_taskbar_icon(int(self.winId()), APP_ICON_PATH)
 
         central = QtWidgets.QWidget(self)
         self.setCentralWidget(central)
@@ -1478,6 +1566,13 @@ class DashboardApp(QtWidgets.QMainWindow):
         prog_row.addWidget(self.var_progress_pct.bind_Label(QtWidgets.QLabel()), 1)
         detail_layout.addLayout(prog_row)
 
+        self.var_mode_notice = _ReactiveVar("")
+        self._lbl_mode_notice = self.var_mode_notice.bind_Label(QtWidgets.QLabel())
+        self._lbl_mode_notice.setProperty("labelRole", "info")
+        self._lbl_mode_notice.setWordWrap(True)
+        self._lbl_mode_notice.setVisible(False)
+        detail_layout.addWidget(self._lbl_mode_notice)
+
         self.var_error = _ReactiveVar("")
         self._lbl_error = self.var_error.bind_Label(QtWidgets.QLabel())
         self._lbl_error.setProperty("labelRole", "warn")
@@ -1611,6 +1706,14 @@ class DashboardApp(QtWidgets.QMainWindow):
         job = self._job_for_action()
         if not job:
             self._info("Copia bozza mail", "Selezionare prima una sessione.")
+            return
+
+        if is_transcription_only_job(job):
+            self._info(
+                "Copia bozza mail",
+                "Bozza email non disponibile: questa traccia è in modalità Solo trascrizione "
+                "(senza summary e senza analisi di dettaglio).",
+            )
             return
 
         text = ""
@@ -1815,15 +1918,25 @@ class DashboardApp(QtWidgets.QMainWindow):
             watcher_text = detail
         self.var_watcher.set(f"Watcher: {watcher_text}")
 
-        gpu = status.get("llm_gpu_percent")
-        gpu_text = f"{float(gpu):.0f}%" if isinstance(gpu, (int, float)) else "non misurato"
-        parallel = status.get("ai_parallel")
-        mode_text = "parallelo" if parallel else "sequenziale"
-        self.var_gpu.set(f"LLM su GPU: {gpu_text} ({mode_text})")
-        self.var_models.set(
-            f"Modelli: {status.get('llm_model') or self.settings.ollama.model} / "
-            f"Whisper {status.get('whisper_model') or self.settings.whisper.model}"
+        tx_only_mode = (
+            bool(status.get("transcription_only"))
+            if alive and "transcription_only" in status
+            else bool(getattr(self.settings.output, "transcription_only", False))
         )
+        whisper_model_lbl = status.get("whisper_model") or self.settings.whisper.model
+        if tx_only_mode:
+            self.var_gpu.set("Modalità: Solo trascrizione (senza summary e analisi)")
+            self.var_models.set(f"Modelli: Whisper {whisper_model_lbl} · LLM disattivato")
+        else:
+            gpu = status.get("llm_gpu_percent")
+            gpu_text = f"{float(gpu):.0f}%" if isinstance(gpu, (int, float)) else "non misurato"
+            parallel = status.get("ai_parallel")
+            mode_text = "parallelo" if parallel else "sequenziale"
+            self.var_gpu.set(f"LLM su GPU: {gpu_text} ({mode_text})")
+            self.var_models.set(
+                f"Modelli: {status.get('llm_model') or self.settings.ollama.model} / "
+                f"Whisper {whisper_model_lbl}"
+            )
         queue_len = status.get("queue_length")
         self.var_queue.set(f"Coda: {queue_len if isinstance(queue_len, int) else '-'}")
 
@@ -1852,11 +1965,23 @@ class DashboardApp(QtWidgets.QMainWindow):
             session_id = str(job["session_id"])
             started = parse_iso(job.get("call_started_at"))
             end_marker = job.get("processing_ended_at") if job.get("status") == "completed" else None
+            tx_only = is_transcription_only_job(job)
+            base_title = str(job.get("title") or "Riunione Teams")
+            if tx_only and "[solo trascrizione]" not in base_title.lower():
+                title_display = f"{base_title} [Solo trascrizione]"
+            else:
+                title_display = base_title
+            base_stage_lbl = _stage_label(job.get("stage"))
+            stage_display = (
+                f"{base_stage_lbl} · Solo trascrizione (no summary)"
+                if tx_only and base_stage_lbl
+                else ("Solo trascrizione (no summary)" if tx_only else base_stage_lbl)
+            )
             values = (
-                job.get("title") or "Riunione Teams",
+                title_display,
                 started.strftime("%d/%m %H:%M") if started else "-",
                 JOB_STATUS_LABELS_IT.get(str(job.get("status")), str(job.get("status"))),
-                _stage_label(job.get("stage")),
+                stage_display,
                 describe_progress(job),
                 format_duration(_elapsed(job.get("stage_started_at"), end_marker)),
                 format_duration(_elapsed(job.get("call_started_at"), end_marker)),
@@ -1883,14 +2008,35 @@ class DashboardApp(QtWidgets.QMainWindow):
                 self.progress_bar["value"] = 0
             if hasattr(self, "var_progress_pct"):
                 self.var_progress_pct.set("Avanzamento elaborazione: -")
+            if hasattr(self, "var_mode_notice"):
+                self.var_mode_notice.set("")
+            if hasattr(self, "_lbl_mode_notice"):
+                self._lbl_mode_notice.setVisible(False)
             self.var_error.set("Nessuna sessione attiva.")
             if hasattr(self, "_lbl_error"):
                 self._lbl_error.setVisible(False)
             self.events_list.delete(0, "end")
             return
-        marks = pipeline_marks(str(job.get("stage") or ""), str(job.get("status") or ""))
+        tx_only = is_transcription_only_job(job)
+        marks = pipeline_marks(
+            str(job.get("stage") or ""),
+            str(job.get("status") or ""),
+            transcription_only=tx_only,
+        )
         for index, name in enumerate(PIPELINE_STEPS):
-            self.step_vars[index].set(f"{marks[index]} {name}")
+            if tx_only and name in ("MAP", "REDUCE"):
+                self.step_vars[index].set(f"{marks[index]} {name} (escluso)")
+            else:
+                self.step_vars[index].set(f"{marks[index]} {name}")
+        if hasattr(self, "var_mode_notice") and hasattr(self, "_lbl_mode_notice"):
+            if tx_only:
+                self.var_mode_notice.set(
+                    "📝 Traccia in modalità SOLO TRASCRIZIONE: elaborazione rapida senza summary e senza analisi di dettaglio."
+                )
+                self._lbl_mode_notice.setVisible(True)
+            else:
+                self.var_mode_notice.set("")
+                self._lbl_mode_notice.setVisible(False)
         pct = compute_job_progress_percent(job)
         prog_text = describe_progress(job)
         if hasattr(self, "progress_bar"):
@@ -2885,6 +3031,10 @@ class DashboardApp(QtWidgets.QMainWindow):
     def _error(self, title: str, message: str) -> None:
         QtWidgets.QMessageBox.critical(self, title, message)
 
+    def showEvent(self, event: QtGui.QShowEvent) -> None:
+        super().showEvent(event)
+        _apply_windows_taskbar_icon(int(self.winId()), APP_ICON_PATH)
+
 
 def run_dashboard(initial_tab: str | None = None) -> int:
     """Entry point di `main.py --dashboard`: istanza singola PySide6, nessun processo audio coinvolto."""
@@ -2893,7 +3043,7 @@ def run_dashboard(initial_tab: str | None = None) -> int:
             import ctypes
 
             ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
-                f"{APP_NAME}.MeetingScribe.{APP_VERSION}"
+                APP_USER_MODEL_ID
             )
         except Exception:
             pass

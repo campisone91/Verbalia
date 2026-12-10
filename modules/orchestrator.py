@@ -756,6 +756,8 @@ class MeetingScribeApplication:
             temp_root=self.temp_dir,
             output_root=self.output_dir,
         )
+        snapshot = settings if settings is not None else self.settings
+        tx_only = bool(getattr(snapshot.output, "transcription_only", False))
         context = SessionContext(
             schema_version=STATE_SCHEMA_VERSION,
             session_id=session_id,
@@ -764,10 +766,10 @@ class MeetingScribeApplication:
             metadata=metadata,
             started_at=started_at,
             stage=initial_stage,
+            transcription_only=tx_only,
         )
         state_manager.initialize(context)
         state_manager.acquire_owner_lock()
-        snapshot = settings if settings is not None else self.settings
         reporter = SessionStageReporter(session_id, state_manager, self.bus, initial_stage=initial_stage)
         runtime = SessionRuntime(
             session_id=session_id,
@@ -785,10 +787,12 @@ class MeetingScribeApplication:
             mode=mode.value,
             status="recording" if initial_stage == Stage.RECORDING else "queued",
             stage=initial_stage.value,
+            detail="Solo trascrizione (senza summary e analisi di dettaglio)" if tx_only else "",
             call_started_at=started_at,
             session_dir=str(runtime.session_dir),
             whisper_model=snapshot.whisper.model,
-            llm_model=snapshot.ollama.model,
+            llm_model="Solo trascrizione" if tx_only else snapshot.ollama.model,
+            transcription_only=int(tx_only),
             attempts=0,
         )
         return runtime
@@ -1101,14 +1105,21 @@ class MeetingScribeApplication:
             self._notify("Errore importazione", f"Impossibile preparare {src.name}: {exc}")
             return None
 
+        tx_only = bool(ctx.transcription_only or getattr(self.settings.output, "transcription_only", False))
+        tx_detail = "Solo trascrizione (senza summary e analisi di dettaglio)" if tx_only else ""
+        llm_label = "Solo trascrizione" if tx_only else self.settings.ollama.model
         self._publish_job(
             ctx.session_id,
             title=ctx.metadata.title,
             mode=ctx.mode.value,
             status="queued",
             stage=Stage.QUEUED.value,
+            detail=tx_detail,
             call_started_at=ctx.started_at,
             session_dir=str(ctx.session_dir),
+            whisper_model=self.settings.whisper.model,
+            llm_model=llm_label,
+            transcription_only=int(tx_only),
             attempts=0,
         )
         if self.registry is not None:
@@ -1118,8 +1129,12 @@ class MeetingScribeApplication:
                 mode=ctx.mode.value,
                 status="queued",
                 stage=Stage.QUEUED.value,
+                detail=tx_detail,
                 session_dir=str(ctx.session_dir),
                 call_started_at=ctx.started_at.isoformat(),
+                whisper_model=self.settings.whisper.model,
+                llm_model=llm_label,
+                transcription_only=int(tx_only),
             )
             self.registry.append_event(
                 ctx.session_id,
@@ -1155,6 +1170,10 @@ class MeetingScribeApplication:
                 continue
             if not is_recoverable_mode(context.mode):
                 continue
+            tx_only = bool(
+                context.transcription_only
+                or getattr(self.settings.output, "transcription_only", False)
+            )
             self._publish_job(
                 session_id,
                 title=context.metadata.title,
@@ -1163,6 +1182,8 @@ class MeetingScribeApplication:
                 call_started_at=context.started_at,
                 call_ended_at=context.ended_at,
                 session_dir=str(session_dir),
+                transcription_only=int(tx_only),
+                llm_model="Solo trascrizione" if tx_only else self.settings.ollama.model,
             )
             self.processing_queue.put(ProcessingJob(session_id=session_id, session_dir=session_dir))
             recovered += 1
@@ -1340,6 +1361,7 @@ class MeetingScribeApplication:
                     "ai_policy": self.arbiter.policy,
                     "auto_record": self.settings.detection.auto_record_teams_calls,
                     "incognito_mode": self.settings.detection.incognito_mode,
+                    "transcription_only": self.settings.output.transcription_only,
                     "whisper_model": self.engine.model_name,
                     "llm_model": self.settings.ollama.model,
                 },
@@ -1642,14 +1664,21 @@ class MeetingScribeApplication:
                 ffmpeg_path=ffmpeg_bin,
             )
             set_log_session_id(ctx.session_id)
+            tx_only = bool(ctx.transcription_only or getattr(self.settings.output, "transcription_only", False))
+            tx_detail = "Solo trascrizione (senza summary e analisi di dettaglio)" if tx_only else ""
+            llm_label = "Solo trascrizione" if tx_only else self.settings.ollama.model
             self._publish_job(
                 ctx.session_id,
                 title=ctx.metadata.title,
                 mode=ctx.mode.value,
                 status="queued",
                 stage=Stage.QUEUED.value,
+                detail=tx_detail,
                 call_started_at=ctx.started_at,
                 session_dir=str(ctx.session_dir),
+                whisper_model=self.settings.whisper.model,
+                llm_model=llm_label,
+                transcription_only=int(tx_only),
                 attempts=0,
             )
             if self.registry is not None:
@@ -1659,8 +1688,12 @@ class MeetingScribeApplication:
                     mode=ctx.mode.value,
                     status="queued",
                     stage=Stage.QUEUED.value,
+                    detail=tx_detail,
                     session_dir=str(ctx.session_dir),
                     call_started_at=ctx.started_at.isoformat(),
+                    whisper_model=self.settings.whisper.model,
+                    llm_model=llm_label,
+                    transcription_only=int(tx_only),
                 )
                 self.registry.append_event(
                     ctx.session_id,
@@ -2020,7 +2053,12 @@ class MeetingScribeApplication:
 
         all_dirs_ok = all(dir_status.values())
         ffmpeg_ok = ffmpeg_exe is not None and ffmpeg_version is not None
-        overall_ok = all_dirs_ok and ffmpeg_ok and ollama_reachable and ollama_model_ready
+        ollama_ok = (
+            True
+            if self.settings.output.transcription_only
+            else (ollama_reachable and ollama_model_ready)
+        )
+        overall_ok = all_dirs_ok and ffmpeg_ok and ollama_ok
 
         return {
             "app_name": APP_NAME,
@@ -2101,7 +2139,9 @@ class MeetingScribeApplication:
         sys.stdout.write("\n".join(lines) + "\n")
         sys.stdout.flush()
 
-        if not report["ffmpeg_version"] or not report["ollama_reachable"]:
+        if not report["ffmpeg_version"] or (
+            not self.settings.output.transcription_only and not report["ollama_reachable"]
+        ):
             return EXIT_MISSING_DEPENDENCY
         return EXIT_SUCCESS
 

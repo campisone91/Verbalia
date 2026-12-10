@@ -256,6 +256,7 @@ class SessionContext:
     mapped_blocks: list[int] = field(default_factory=list)
     detailed_reduce_completed: bool = False
     email_reduce_completed: bool = False
+    transcription_only: bool = False
     final_docx_path: Path | None = None
     final_docx_verified: bool = False
     errors: list[dict[str, object]] = field(default_factory=list)
@@ -423,11 +424,13 @@ ALLOWED_STAGE_TRANSITIONS: dict[Stage, set[Stage]] = {
     Stage.TRANSCRIBING_FINAL: {
         Stage.RELEASING_WHISPER,
         Stage.SUMMARIZING_MAP,
+        Stage.BUILDING_DOCX,
         Stage.ERROR,
         Stage.SHUTTING_DOWN,
     },
     Stage.RELEASING_WHISPER: {
         Stage.SUMMARIZING_MAP,
+        Stage.BUILDING_DOCX,
         Stage.ERROR,
         Stage.SHUTTING_DOWN,
     },
@@ -642,6 +645,7 @@ def session_context_to_dict(context: SessionContext) -> dict[str, object]:
         "mapped_blocks": list(context.mapped_blocks),
         "detailed_reduce_completed": context.detailed_reduce_completed,
         "email_reduce_completed": context.email_reduce_completed,
+        "transcription_only": context.transcription_only,
         "final_docx_path": final_docx_str,
         "final_docx_verified": context.final_docx_verified,
         "errors": [dict(err) for err in context.errors],
@@ -707,6 +711,11 @@ def session_context_from_dict(payload: Mapping[str, object]) -> SessionContext:
 
     detailed_reduce_completed = _require_bool(payload, "detailed_reduce_completed")
     email_reduce_completed = _require_bool(payload, "email_reduce_completed")
+    transcription_only = (
+        _require_bool(payload, "transcription_only")
+        if "transcription_only" in payload
+        else False
+    )
 
     if "final_docx_path" not in payload:
         raise StateValidationError("Campo obbligatorio mancante: 'final_docx_path'")
@@ -750,6 +759,7 @@ def session_context_from_dict(payload: Mapping[str, object]) -> SessionContext:
         mapped_blocks=mapped_blocks,
         detailed_reduce_completed=detailed_reduce_completed,
         email_reduce_completed=email_reduce_completed,
+        transcription_only=transcription_only,
         final_docx_path=final_docx_path,
         final_docx_verified=final_docx_verified,
         errors=errors,

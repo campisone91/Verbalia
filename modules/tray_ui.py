@@ -371,6 +371,14 @@ class StageMonitorTray:
                 )
             if self._queue_count > 0:
                 parts.append(f"| Job attivi: {self._queue_count}")
+            import config as _cfg
+
+            if (
+                bool(getattr(_cfg, "TRANSCRIPTION_ONLY_MODE", False))
+                and self._stage != Stage.SHUTTING_DOWN
+                and "solo trascrizione" not in " ".join(parts).lower()
+            ):
+                parts.append("| Solo trascrizione (senza summary)")
             return " ".join(parts)
 
     def get_menu_labels(self) -> list[str]:

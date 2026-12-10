@@ -391,6 +391,16 @@ class OutputSettings:
             ),
         ),
     )
+    transcription_only: bool = field(
+        default=False,
+        metadata=_spec(
+            "Solo trascrizione (senza summary e analisi LLM)",
+            help_text=(
+                "Salta completamente le fasi MAP e REDUCE di Ollama per velocizzare l'elaborazione. "
+                "Genera un report Word semplificato con la sola trascrizione integrale, senza summary né analisi di dettaglio."
+            ),
+        ),
+    )
     include_transcript: bool = field(
         default=True,
         metadata=_spec(
@@ -529,6 +539,7 @@ def default_settings() -> AppSettings:
         output=OutputSettings(
             output_dir="",
             organize_by_day=bool(_config.OUTPUT_ORGANIZE_BY_DAY),
+            transcription_only=bool(getattr(_config, "TRANSCRIPTION_ONLY_DEFAULT", False)),
             include_transcript=bool(_config.DOCX_INCLUDE_TRANSCRIPT),
             generate_recap_email=True,
             user_display_name=str(_config.USER_DISPLAY_NAME),
@@ -704,6 +715,7 @@ def apply_to_config(settings: AppSettings) -> None:
     _config.DIARIZATION_ENABLED_DEFAULT = bool(getattr(settings.whisper, "diarization_enabled", True))
     _config.DIARIZATION_MAX_SPEAKERS = int(getattr(settings.whisper, "diarization_max_speakers", 8))
     _config.DIARIZATION_SIMILARITY_THRESHOLD = float(getattr(settings.whisper, "diarization_similarity_threshold", 0.68))
+    _config.TRANSCRIPTION_ONLY_MODE = bool(getattr(settings.output, "transcription_only", False))
     _config.AUTO_CHECK_UPDATES_DEFAULT = bool(getattr(settings.execution, "auto_check_updates", True))
 
 

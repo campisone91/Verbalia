@@ -489,3 +489,108 @@ def test_consecutive_sessions_isolation_without_state_leak(
     assert len(list(output_dir.rglob("*.docx"))) == 2
     assert list(temp_dir.glob("session_*")) == []
 
+
+def test_pipeline_transcription_only_skips_ollama_and_simplifies_docx(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verifica end-to-end che transcription_only salti completamente Ollama e generi il report semplificato."""
+    from dataclasses import replace
+
+    import docx
+
+    from modules.docx_builder import PART1_HEADING, PART2_HEADING, PART3_HEADING
+    from modules.job_registry import JobRegistry
+    from modules.settings import default_settings
+
+    input_wav = create_silent_wav(tmp_path / "fast_audio.wav", duration_sec=1.5)
+    temp_dir = tmp_path / "temp"
+    output_dir = tmp_path / "output"
+    registry = JobRegistry(tmp_path / "history.db")
+
+    base_settings = default_settings()
+    tx_only_settings = replace(
+        base_settings,
+        output=replace(
+            base_settings.output,
+            transcription_only=True,
+            include_transcript=False,  # Anche se disattivata l'appendice, in solo trascrizione il testo è incluso
+        ),
+    )
+
+    app = MeetingScribeApplication(
+        headless=True,
+        output_dir=output_dir,
+        temp_dir=temp_dir,
+        settings=tx_only_settings,
+        registry=registry,
+    )
+
+    def _fake_normalize(
+        _ffmpeg: Path,
+        raw_wav: Path,
+        norm_wav: Path,
+        *,
+        delete_raw_on_success: bool = True,
+        timeout_sec: int = 300,
+    ) -> Path:
+        _ = timeout_sec
+        create_silent_wav(norm_wav, duration_sec=1.0)
+        if delete_raw_on_success and raw_wav.exists():
+            raw_wav.unlink()
+        return norm_wav
+
+    monkeypatch.setattr("modules.orchestrator.normalize_wav_with_ffmpeg", _fake_normalize)
+    monkeypatch.setattr("modules.processing.normalize_wav_with_ffmpeg", _fake_normalize)
+
+    class _FakeWhisperModel:
+        def transcribe(self, *_args: object, **_kwargs: object) -> tuple[list[object], dict[str, str]]:
+            class _Seg:
+                start = 0.1
+                end = 0.9
+                text = "Audio trascritto velocemente senza invocare il modello LLM."
+                avg_logprob = -0.1
+
+            return ([_Seg()], {"language": "it"})
+
+    monkeypatch.setattr(
+        "modules.transcriber._default_whisper_model_factory",
+        lambda *_a, **_kw: _FakeWhisperModel(),
+    )
+
+    class _ForbiddenSummarizer:
+        def run_map_phase(self, *_args: object, **_kwargs: object) -> list[Path]:
+            raise AssertionError("MAP non deve essere eseguito in modalità solo trascrizione")
+
+        def run_reduce_detailed(self, *_args: object, **_kwargs: object) -> Path:
+            raise AssertionError("REDUCE detailed non deve essere eseguito in modalità solo trascrizione")
+
+        def run_reduce_email(self, *_args: object, **_kwargs: object) -> Path:
+            raise AssertionError("REDUCE email non deve essere eseguito in modalità solo trascrizione")
+
+        def unload_model(self) -> None:
+            raise AssertionError("unload_model non deve essere eseguito in modalità solo trascrizione")
+
+    app.summarizer = _ForbiddenSummarizer()  # type: ignore[assignment]
+    rc = app.run_test_pipeline(input_wav)
+    assert rc == EXIT_SUCCESS
+
+    docx_files = list(output_dir.rglob("*.docx"))
+    assert len(docx_files) == 1
+    generated = docx_files[0]
+    assert generated.name.endswith("_Trascrizione.docx")
+
+    doc = docx.Document(str(generated))
+    full_text = "\n".join(p.text for p in doc.paragraphs)
+    assert PART3_HEADING in full_text
+    assert "Audio trascritto velocemente senza invocare il modello LLM." in full_text
+    assert PART1_HEADING not in full_text
+    assert PART2_HEADING not in full_text
+
+    jobs = registry.list_history()
+    assert len(jobs) == 1
+    assert jobs[0]["transcription_only"] == 1
+    assert jobs[0]["llm_model"] == "Solo trascrizione"
+    assert "Solo trascrizione" in str(jobs[0]["detail"])
+
+

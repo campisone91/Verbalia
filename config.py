@@ -8,6 +8,7 @@ from typing import Final
 # 8.1 Metadati
 APP_NAME: str = "Verbalia"
 APP_VERSION: str = "1.1.0"
+APP_USER_MODEL_ID: Final[str] = f"{APP_NAME}.MeetingAssistant.{APP_VERSION}"
 STATE_SCHEMA_VERSION: int = 1
 MIN_PYTHON_VERSION: tuple[int, int] = (3, 10)
 
@@ -240,7 +241,10 @@ DOCX_FONT_NAME: str = "Calibri"
 DOCX_FONT_SIZE_PT: int = 11
 DOCX_MARGIN_CM: float = 2.0
 DOCX_TRANSCRIPT_FONT_SIZE_PT: float = 8.5
+DOCX_TRANSCRIPTION_ONLY_FONT_SIZE_PT: float = 10.0
 DOCX_INCLUDE_TRANSCRIPT: bool = True
+TRANSCRIPTION_ONLY_DEFAULT: bool = False
+TRANSCRIPTION_ONLY_MODE: bool = False
 OUTPUT_ORGANIZE_BY_DAY: bool = True
 # Nome mostrato per la traccia [IO]; vuoto = "Io"
 USER_DISPLAY_NAME: str = ""
